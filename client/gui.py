@@ -2,7 +2,7 @@
 import queue
 import tkinter as tk
 from tkinter import messagebox, ttk
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from client import settings
 
 from client.connection import ServerConnection
@@ -10,7 +10,10 @@ from common.models import PRIORITY_TITLES, STATUS_TITLES, Task
 from common.protocol import ErrorCode, MsgType
 
 POLL_MS = 100
+LOGIN_TIMEOUT_MS = 5000
 ALL = "Все"
+DISCONNECTED = "_disconnected"  # служебное сообщение от сетевого потока
+OVERDUE_BG = "#ffd9d9"         # фон просроченных задач
 
 
 def _key_by_title(mapping: Dict[str, str], title: str) -> str:
@@ -82,7 +85,7 @@ class TaskForm(ttk.LabelFrame):
         ttk.Label(self, text="Срок (ГГГГ-ММ-ДД):").grid(row=5, column=0, sticky="w")
         ttk.Entry(self, textvariable=self.due_var).grid(
             row=5, column=1, sticky="ew", pady=2)
-        self.info = ttk.Label(self, text="", foreground="gray")
+        self.info = ttk.Label(self, text="", foreground="gray", wraplength=380)
         self.info.grid(row=6, column=0, columnspan=2, sticky="w", pady=4)
         self.columnconfigure(1, weight=1)
         self.rowconfigure(1, weight=1)
@@ -107,8 +110,9 @@ class TaskForm(ttk.LabelFrame):
         self.assignee_var.set(task.assignee)
         self.due_var.set(task.due_date)
         voters = ", ".join(task.voters) or "нет"
+        overdue = "  ⚠ ПРОСРОЧЕНА" if task.is_overdue() else ""
         self.info.config(text=f"#{task.id}, версия {task.version}, "
-                              f"автор: {task.created_by}, голоса: {voters}")
+                              f"автор: {task.created_by}, голоса: {voters}{overdue}")
 
     def values(self) -> Dict[str, Any]:
         return {
@@ -126,14 +130,15 @@ class MainFrame(ttk.Frame):
 
     COLUMNS = (("id", "#", 40), ("title", "Название", 220),
                ("status", "Статус", 110), ("priority", "Приоритет", 90),
-               ("assignee", "Ответственный", 110), ("due", "Срок", 90),
+               ("assignee", "Ответственный", 110), ("due", "Срок", 100),
                ("votes", "Голоса", 60))
 
     def __init__(self, master: tk.Misc, conn: ServerConnection) -> None:
         super().__init__(master, padding=8)
         self.conn = conn
         self.filter_var = tk.StringVar(value=ALL)
-        self._reload_id: Optional[int] = None  # перезагрузить форму после OK
+        self._reload_id: Optional[int] = None    # перезагрузить форму после OK
+        self._deleting_id: Optional[int] = None  # задача, которую удаляем мы сами
         self.status_line = tk.StringVar()
 
         top = ttk.Frame(self)
@@ -154,6 +159,7 @@ class MainFrame(ttk.Frame):
             self.tree.column(key, width=width, anchor="w")
         self.tree.tag_configure("done", foreground="gray")
         self.tree.tag_configure("high", foreground="#b00020")
+        self.tree.tag_configure("overdue", background=OVERDUE_BG)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         body.add(self.tree, weight=3)
         self.form = TaskForm(body)
@@ -175,27 +181,43 @@ class MainFrame(ttk.Frame):
         self.form.clear()
 
     # ---- отображение --------------------------------------------------
+    @staticmethod
+    def _row_tags(task: Task, overdue: bool) -> Tuple[str, ...]:
+        tags = []
+        if task.status == "done":
+            tags.append("done")
+        elif task.priority == "high":
+            tags.append("high")
+        if overdue:
+            tags.append("overdue")
+        return tuple(tags)
+
     def render(self) -> None:
         selected = self.form.task_id
         self.tree.delete(*self.tree.get_children())
         flt = self.filter_var.get()
+        overdue_total = 0
         for t in self.conn.tasks:
+            overdue = t.is_overdue()
+            overdue_total += overdue
             if flt != ALL and STATUS_TITLES[t.status] != flt:
                 continue
-            tags = ("done",) if t.status == "done" else (
-                ("high",) if t.priority == "high" else ())
-            self.tree.insert("", "end", iid=str(t.id), tags=tags, values=(
-                t.id, t.title, STATUS_TITLES[t.status],
-                PRIORITY_TITLES[t.priority], t.assignee, t.due_date, t.votes))
-        online = ", ".join(self.conn.online)
-        self.status_line.set(f"Вы: {self.conn.username}   |   Онлайн: {online}"
-                             f"   |   Задач: {len(self.conn.tasks)}")
+            due = f"⚠ {t.due_date}" if overdue else t.due_date
+            self.tree.insert("", "end", iid=str(t.id), tags=self._row_tags(t, overdue),
+                             values=(t.id, t.title, STATUS_TITLES[t.status],
+                                     PRIORITY_TITLES[t.priority], t.assignee, due,
+                                     t.votes))
+        line = (f"Вы: {self.conn.username}   |   Онлайн: {', '.join(self.conn.online)}"
+                f"   |   Задач: {len(self.conn.tasks)}")
+        if overdue_total:
+            line += f"   |   ⚠ Просрочено: {overdue_total}"
+        self.status_line.set(line)
         self.form.assignee_box.config(values=self.conn.online)
         if selected is None:
             return
         task = self.conn.find_task(selected)
         if task is None:
-            self.form.clear()  # задачу удалил другой участник
+            self._on_open_task_deleted(selected)
             return
         if self.tree.exists(str(selected)):
             self.tree.selection_set(str(selected))
@@ -255,6 +277,7 @@ class MainFrame(ttk.Frame):
         task_id = self._require_selected()
         if task_id is not None and messagebox.askyesno(
                 "Удаление", f"Удалить задачу #{task_id}?"):
+            self._deleting_id = task_id
             self.conn.delete_task(task_id)
 
     def vote(self) -> None:
@@ -283,6 +306,7 @@ class MainFrame(ttk.Frame):
         elif mtype == MsgType.TASKS:
             self.render()
         elif mtype == MsgType.ERROR:
+            self._deleting_id = None
             if payload.get("code") == ErrorCode.CONFLICT:
                 if messagebox.askyesno(
                         "Конфликт редактирования",
@@ -296,7 +320,11 @@ class MainFrame(ttk.Frame):
 
 class PlannerApp:
     """Корневой объект GUI. Передаёт сообщения из сетевого потока в
-    главный поток Tk через потокобезопасную очередь."""
+    главный поток Tk через потокобезопасную очередь.
+
+    Главное окно открывается только после ответа welcome. Если сервер отклонил
+    вход (например, имя занято), пользователь остаётся на экране подключения.
+    """
 
     def __init__(self, host: str, port: int, username: str = "") -> None:
         self.root = tk.Tk()
@@ -305,14 +333,20 @@ class PlannerApp:
         self.inbox: "queue.Queue[Dict[str, Any]]" = queue.Queue()
         self.conn: Optional[ServerConnection] = None
         self.main: Optional[MainFrame] = None
+        self._login_params: Optional[Tuple[str, int, str]] = None
+        self._closed = False
         self.login = LoginFrame(self.root, self.connect, host, port, username)
         self.login.pack(expand=True)
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.root.after(POLL_MS, self._poll)
 
+    # ---- вход ---------------------------------------------------------
     def connect(self, host: str, port: int, username: str) -> None:
+        if self.conn is not None:  # уже ждём ответа на предыдущую попытку
+            return
         conn = ServerConnection(
             host, port, username, on_message=self.inbox.put,
-            on_disconnect=lambda: self.inbox.put({"type": "_disconnected",
+            on_disconnect=lambda: self.inbox.put({"type": DISCONNECTED,
                                                   "payload": {}}))
         try:
             conn.connect()
@@ -321,32 +355,59 @@ class PlannerApp:
                                  f"Не удалось подключиться к {host}:{port}\n{exc}")
             return
         self.conn = conn
-        settings.save(host, port, username)
-        self.root.unbind("<Return>")
-        self.login.destroy()
-        self.main = MainFrame(self.root, conn)
-        self.main.pack(fill="both", expand=True)
-        self.root.after(POLL_MS, self._poll)
+        self._login_params = (host, port, username)
+        self.root.after(LOGIN_TIMEOUT_MS, self._check_login_timeout, conn)
 
+    def _check_login_timeout(self, conn: ServerConnection) -> None:
+        if not self._closed and self.main is None and self.conn is conn:
+            self._abort_login("Сервер не ответил на запрос подключения.")
+
+    def _abort_login(self, text: str) -> None:
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+        messagebox.showerror("Не удалось войти", text)
+
+    def _on_login_reply(self, message: Dict[str, Any]) -> None:
+        mtype = message["type"]
+        if mtype == MsgType.WELCOME:
+            settings.save(*self._login_params)
+            self.root.unbind("<Return>")
+            self.login.destroy()
+            self.main = MainFrame(self.root, self.conn)
+            self.main.pack(fill="both", expand=True)
+        elif mtype == MsgType.ERROR:
+            self._abort_login(message["payload"].get("message", "Ошибка сервера"))
+        elif mtype == DISCONNECTED:
+            self._abort_login("Сервер разорвал соединение.")
+
+    # ---- цикл обработки сообщений -------------------------------------
     def _poll(self) -> None:
-        try:
-            while True:
+        while not self._closed:
+            try:
                 message = self.inbox.get_nowait()
-                if message["type"] == "_disconnected":
-                    messagebox.showerror("Соединение потеряно",
-                                         "Сервер разорвал соединение")
-                    self.quit()
-                    return
-                if self.main:
-                    self.main.handle(message)
-        except queue.Empty:
-            pass
-        self.root.after(POLL_MS, self._poll)
+            except queue.Empty:
+                break
+            if self.conn is None:  # остатки от прерванной попытки входа
+                continue
+            if self.main is None:
+                self._on_login_reply(message)
+            elif message["type"] == DISCONNECTED:
+                messagebox.showerror("Соединение потеряно",
+                                     "Сервер разорвал соединение")
+                self.quit()
+            else:
+                self.main.handle(message)
+        if not self._closed:
+            self.root.after(POLL_MS, self._poll)
 
     def run(self) -> None:
         self.root.mainloop()
 
     def quit(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         if self.conn:
             self.conn.close()
         self.root.destroy()

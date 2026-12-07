@@ -6,7 +6,8 @@ import threading
 from typing import Any, Callable, Dict, List, Optional
 
 from common.models import Task
-from common.protocol import MsgType, ProtocolError, decode, encode
+from common.protocol import (MAX_RESPONSE_SIZE, MsgType, ProtocolError,
+                             decode, encode)
 
 log = logging.getLogger("client")
 
@@ -32,6 +33,7 @@ class ServerConnection:
         self.tasks: List[Task] = []
         self.online: List[str] = []
         self.revision = -1
+        self.authorized = False  # сервер ответил welcome
         self._sock: Optional[socket.socket] = None
         self._reader: Optional[threading.Thread] = None
         self._send_lock = threading.Lock()
@@ -106,9 +108,13 @@ class ServerConnection:
             return
         stream = sock.makefile("rb")
         try:
-            for line in stream:
+            while True:
+                # сообщения сервера со списком задач могут быть большими
+                line = stream.readline(MAX_RESPONSE_SIZE + 1)
+                if not line:
+                    break
                 try:
-                    message = decode(line)
+                    message = decode(line, max_size=MAX_RESPONSE_SIZE)
                 except ProtocolError as exc:
                     log.warning("Некорректное сообщение от сервера: %s", exc)
                     continue
@@ -125,7 +131,9 @@ class ServerConnection:
                     self.on_disconnect()
 
     def _handle(self, message: Dict[str, Any]) -> None:
-        if message["type"] == MsgType.TASKS:
+        if message["type"] == MsgType.WELCOME:
+            self.authorized = True
+        elif message["type"] == MsgType.TASKS:
             payload = message["payload"]
             self.tasks = [Task.from_dict(t) for t in payload.get("tasks", [])]
             self.online = payload.get("online", [])
