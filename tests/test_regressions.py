@@ -6,6 +6,7 @@
 import json
 import socket
 import unittest
+from datetime import date
 from unittest import mock
 
 from common.models import Task
@@ -124,6 +125,33 @@ class Bug2DuplicateNameTest(ServerCase):
         arsen.conn.list_tasks()
         msg = arsen.wait_for("tasks")
         self.assertEqual(msg["payload"]["online"], ["Арсен"])
+
+
+class Bug4OverdueTest(unittest.TestCase):
+    """Баг 4 (средний): просроченные задачи не выделялись.
+
+    Отрисовка проверяется вручную, здесь - правило «что считать просрочкой».
+    """
+
+    TODAY = date(2026, 11, 8)
+
+    def check(self, due, status="todo"):
+        return Task(id=1, title="T", due_date=due, status=status).is_overdue(self.TODAY)
+
+    def test_past_date_is_overdue(self):
+        self.assertTrue(self.check("2026-11-07"))
+        self.assertTrue(self.check("2026-11-07", "in_progress"))
+
+    def test_today_and_future_are_not_overdue(self):
+        self.assertFalse(self.check("2026-11-08"))
+        self.assertFalse(self.check("2026-12-31"))
+
+    def test_done_task_is_never_overdue(self):
+        self.assertFalse(self.check("2020-01-01", "done"))
+
+    def test_no_or_bad_date_is_not_overdue(self):
+        self.assertFalse(self.check(""))
+        self.assertFalse(self.check("07.11.2026"))
 
 
 if __name__ == "__main__":

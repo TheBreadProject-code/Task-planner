@@ -13,6 +13,7 @@ POLL_MS = 100
 LOGIN_TIMEOUT_MS = 5000
 ALL = "Все"
 DISCONNECTED = "_disconnected"  # служебное сообщение от сетевого потока
+OVERDUE_BG = "#ffd9d9"         # фон просроченных задач
 
 
 def _key_by_title(mapping: Dict[str, str], title: str) -> str:
@@ -109,8 +110,9 @@ class TaskForm(ttk.LabelFrame):
         self.assignee_var.set(task.assignee)
         self.due_var.set(task.due_date)
         voters = ", ".join(task.voters) or "нет"
+        overdue = "  ⚠ ПРОСРОЧЕНА" if task.is_overdue() else ""
         self.info.config(text=f"#{task.id}, версия {task.version}, "
-                              f"автор: {task.created_by}, голоса: {voters}")
+                              f"автор: {task.created_by}, голоса: {voters}{overdue}")
 
     def values(self) -> Dict[str, Any]:
         return {
@@ -128,7 +130,7 @@ class MainFrame(ttk.Frame):
 
     COLUMNS = (("id", "#", 40), ("title", "Название", 220),
                ("status", "Статус", 110), ("priority", "Приоритет", 90),
-               ("assignee", "Ответственный", 110), ("due", "Срок", 90),
+               ("assignee", "Ответственный", 110), ("due", "Срок", 100),
                ("votes", "Голоса", 60))
 
     def __init__(self, master: tk.Misc, conn: ServerConnection) -> None:
@@ -157,6 +159,7 @@ class MainFrame(ttk.Frame):
             self.tree.column(key, width=width, anchor="w")
         self.tree.tag_configure("done", foreground="gray")
         self.tree.tag_configure("high", foreground="#b00020")
+        self.tree.tag_configure("overdue", background=OVERDUE_BG)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         body.add(self.tree, weight=3)
         self.form = TaskForm(body)
@@ -178,26 +181,37 @@ class MainFrame(ttk.Frame):
         self.form.clear()
 
     # ---- отображение --------------------------------------------------
+    @staticmethod
+    def _row_tags(task: Task, overdue: bool) -> Tuple[str, ...]:
+        tags = []
+        if task.status == "done":
+            tags.append("done")
+        elif task.priority == "high":
+            tags.append("high")
+        if overdue:
+            tags.append("overdue")
+        return tuple(tags)
+
     def render(self) -> None:
         selected = self.form.task_id
         self.tree.delete(*self.tree.get_children())
         flt = self.filter_var.get()
+        overdue_total = 0
         for t in self.conn.tasks:
+            overdue = t.is_overdue()
+            overdue_total += overdue
             if flt != ALL and STATUS_TITLES[t.status] != flt:
                 continue
-            if t.status == "done":
-                tags = ("done",)
-            elif t.priority == "high":
-                tags = ("high",)
-            else:
-                tags = ()
-            self.tree.insert("", "end", iid=str(t.id), tags=tags,
+            due = f"⚠ {t.due_date}" if overdue else t.due_date
+            self.tree.insert("", "end", iid=str(t.id), tags=self._row_tags(t, overdue),
                              values=(t.id, t.title, STATUS_TITLES[t.status],
-                                     PRIORITY_TITLES[t.priority], t.assignee,
-                                     t.due_date, t.votes))
-        self.status_line.set(
-            f"Вы: {self.conn.username}   |   Онлайн: {', '.join(self.conn.online)}"
-            f"   |   Задач: {len(self.conn.tasks)}")
+                                     PRIORITY_TITLES[t.priority], t.assignee, due,
+                                     t.votes))
+        line = (f"Вы: {self.conn.username}   |   Онлайн: {', '.join(self.conn.online)}"
+                f"   |   Задач: {len(self.conn.tasks)}")
+        if overdue_total:
+            line += f"   |   ⚠ Просрочено: {overdue_total}"
+        self.status_line.set(line)
         self.form.assignee_box.config(values=self.conn.online)
         if selected is None:
             return
