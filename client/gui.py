@@ -84,7 +84,7 @@ class TaskForm(ttk.LabelFrame):
         ttk.Label(self, text="Срок (ГГГГ-ММ-ДД):").grid(row=5, column=0, sticky="w")
         ttk.Entry(self, textvariable=self.due_var).grid(
             row=5, column=1, sticky="ew", pady=2)
-        self.info = ttk.Label(self, text="", foreground="gray")
+        self.info = ttk.Label(self, text="", foreground="gray", wraplength=380)
         self.info.grid(row=6, column=0, columnspan=2, sticky="w", pady=4)
         self.columnconfigure(1, weight=1)
         self.rowconfigure(1, weight=1)
@@ -135,7 +135,8 @@ class MainFrame(ttk.Frame):
         super().__init__(master, padding=8)
         self.conn = conn
         self.filter_var = tk.StringVar(value=ALL)
-        self._reload_id: Optional[int] = None  # перезагрузить форму после OK
+        self._reload_id: Optional[int] = None    # перезагрузить форму после OK
+        self._deleting_id: Optional[int] = None  # задача, которую удаляем мы сами
         self.status_line = tk.StringVar()
 
         top = ttk.Frame(self)
@@ -184,20 +185,25 @@ class MainFrame(ttk.Frame):
         for t in self.conn.tasks:
             if flt != ALL and STATUS_TITLES[t.status] != flt:
                 continue
-            tags = ("done",) if t.status == "done" else (
-                ("high",) if t.priority == "high" else ())
-            self.tree.insert("", "end", iid=str(t.id), tags=tags, values=(
-                t.id, t.title, STATUS_TITLES[t.status],
-                PRIORITY_TITLES[t.priority], t.assignee, t.due_date, t.votes))
-        online = ", ".join(self.conn.online)
-        self.status_line.set(f"Вы: {self.conn.username}   |   Онлайн: {online}"
-                             f"   |   Задач: {len(self.conn.tasks)}")
+            if t.status == "done":
+                tags = ("done",)
+            elif t.priority == "high":
+                tags = ("high",)
+            else:
+                tags = ()
+            self.tree.insert("", "end", iid=str(t.id), tags=tags,
+                             values=(t.id, t.title, STATUS_TITLES[t.status],
+                                     PRIORITY_TITLES[t.priority], t.assignee,
+                                     t.due_date, t.votes))
+        self.status_line.set(
+            f"Вы: {self.conn.username}   |   Онлайн: {', '.join(self.conn.online)}"
+            f"   |   Задач: {len(self.conn.tasks)}")
         self.form.assignee_box.config(values=self.conn.online)
         if selected is None:
             return
         task = self.conn.find_task(selected)
         if task is None:
-            self.form.clear()  # задачу удалил другой участник
+            self._on_open_task_deleted(selected)
             return
         if self.tree.exists(str(selected)):
             self.tree.selection_set(str(selected))
@@ -257,6 +263,7 @@ class MainFrame(ttk.Frame):
         task_id = self._require_selected()
         if task_id is not None and messagebox.askyesno(
                 "Удаление", f"Удалить задачу #{task_id}?"):
+            self._deleting_id = task_id
             self.conn.delete_task(task_id)
 
     def vote(self) -> None:
@@ -285,6 +292,7 @@ class MainFrame(ttk.Frame):
         elif mtype == MsgType.TASKS:
             self.render()
         elif mtype == MsgType.ERROR:
+            self._deleting_id = None
             if payload.get("code") == ErrorCode.CONFLICT:
                 if messagebox.askyesno(
                         "Конфликт редактирования",
