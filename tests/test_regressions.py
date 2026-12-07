@@ -92,6 +92,7 @@ class Bug1LargeTaskListTest(ServerCase):
         one = len(json.dumps(task.to_dict(), ensure_ascii=False).encode()) + 2
         self.assertLess(one * MAX_TASKS, MAX_RESPONSE_SIZE)
 
+
 class Bug2DuplicateNameTest(ServerCase):
     """Баг 2 (высокий): два клиента могли войти под одним именем."""
 
@@ -123,6 +124,7 @@ class Bug2DuplicateNameTest(ServerCase):
         arsen.conn.list_tasks()
         msg = arsen.wait_for("tasks")
         self.assertEqual(msg["payload"]["online"], ["Арсен"])
+
 
 if __name__ == "__main__":
     unittest.main()
