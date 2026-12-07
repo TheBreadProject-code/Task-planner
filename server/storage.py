@@ -70,6 +70,9 @@ class TaskRepository:
         rows = self._conn.execute("SELECT * FROM tasks ORDER BY id").fetchall()
         return [self._row_to_task(r) for r in rows]
 
+    def count(self) -> int:
+        return self._conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+
     # ---- запись ---------------------------------------------------------
     def add(self, title: str, description: str = "", status: str = "todo",
             priority: str = "medium", assignee: str = "", due_date: str = "",

@@ -3,8 +3,9 @@ import asyncio
 import logging
 from typing import Any, Dict, Optional, Set
 
-from common.protocol import (MAX_MESSAGE_SIZE, PROTOCOL_VERSION, ErrorCode,
-                             MsgType, ProtocolError, decode, encode)
+from common.protocol import (MAX_REQUEST_SIZE, MAX_RESPONSE_SIZE,
+                             PROTOCOL_VERSION, ErrorCode, MsgType,
+                             ProtocolError, decode, encode)
 from server.service import ServiceError, TaskService, validate_username
 
 log = logging.getLogger("server")
@@ -39,8 +40,9 @@ class TaskServer:
 
     # ---- жизненный цикл -------------------------------------------------
     async def start(self) -> None:
+        # limit ограничивает только ВХОДЯЩИЕ сообщения от клиентов
         self._server = await asyncio.start_server(
-            self._handle_client, self.host, self.port, limit=MAX_MESSAGE_SIZE)
+            self._handle_client, self.host, self.port, limit=MAX_REQUEST_SIZE)
         # при port=0 ОС выдаёт свободный порт - удобно для тестов
         self.port = self._server.sockets[0].getsockname()[1]
         log.info("Сервер запущен на %s:%s", self.host, self.port)
@@ -161,11 +163,12 @@ class TaskServer:
 
     # ---- отправка ------------------------------------------------------
     def _tasks_message(self) -> bytes:
+        # полный список задач может быть большим: используется лимит ответов
         return encode(MsgType.TASKS, {
             "revision": self.service.revision,
             "tasks": [t.to_dict() for t in self.service.list_tasks()],
             "online": self.online_users,
-        })
+        }, max_size=MAX_RESPONSE_SIZE)
 
     async def _broadcast_tasks(self) -> None:
         """Рассылает актуальный список всем авторизованным клиентам."""
