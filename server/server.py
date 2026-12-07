@@ -6,7 +6,8 @@ from typing import Any, Dict, Optional, Set
 from common.protocol import (MAX_REQUEST_SIZE, MAX_RESPONSE_SIZE,
                              PROTOCOL_VERSION, ErrorCode, MsgType,
                              ProtocolError, decode, encode)
-from server.service import ServiceError, TaskService, validate_username
+from server.service import (ServiceError, TaskService, ValidationError,
+                            validate_username)
 
 log = logging.getLogger("server")
 
@@ -69,6 +70,13 @@ class TaskServer:
     def online_users(self) -> list:
         return sorted(s.username for s in self._sessions if s.username)
 
+    def _name_taken(self, username: str, session: ClientSession) -> bool:
+        """Имя уже занято другим подключённым участником (без учёта регистра)."""
+        key = username.casefold()
+        return any(other is not session and other.username
+                   and other.username.casefold() == key
+                   for other in self._sessions)
+
     # ---- обработка клиента ----------------------------------------------
     async def _handle_client(self, reader: asyncio.StreamReader,
                              writer: asyncio.StreamWriter) -> None:
@@ -125,7 +133,13 @@ class TaskServer:
         request_id = message.get("request_id")
 
         if msg_type == MsgType.HELLO:
-            session.username = validate_username(payload.get("username"))
+            username = validate_username(payload.get("username"))
+            if self._name_taken(username, session):
+                log.info("%s: имя '%s' уже занято", session.peer, username)
+                raise ValidationError(
+                    f"Имя «{username}» уже используется другим участником. "
+                    f"Выберите другое имя")
+            session.username = username
             log.info("%s представился как '%s'", session.peer, session.username)
             await session.send(encode(MsgType.WELCOME, {
                 "username": session.username,

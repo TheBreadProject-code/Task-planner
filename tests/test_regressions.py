@@ -93,5 +93,38 @@ class Bug1LargeTaskListTest(ServerCase):
         self.assertLess(one * MAX_TASKS, MAX_RESPONSE_SIZE)
 
 
+class Bug2DuplicateNameTest(ServerCase):
+    """Баг 2 (высокий): два клиента могли войти под одним именем."""
+
+    def test_second_client_with_same_name_rejected(self):
+        self.client("Виктор")
+        reply = self.raw_hello("Виктор")
+        self.assertEqual(reply["type"], "error")
+        self.assertEqual(reply["payload"]["code"], "validation_error")
+        self.assertIn("уже используется", reply["payload"]["message"])
+
+    def test_name_check_ignores_case_and_spaces(self):
+        self.client("Виктор")
+        self.assertEqual(self.raw_hello("  виктор ")["type"], "error")
+
+    def test_other_names_still_allowed(self):
+        self.client("Виктор")
+        self.assertEqual(self.raw_hello("Юрий")["type"], "welcome")
+
+    def test_name_is_released_after_disconnect(self):
+        viktor, arsen = self.client("Виктор"), self.client("Арсен")
+        viktor.close()
+        self.clients.remove(viktor)
+        arsen.wait_for("tasks", lambda m: m["payload"]["online"] == ["Арсен"])
+        self.client("Виктор")  # не должно быть исключения
+
+    def test_rejected_client_is_not_shown_online(self):
+        arsen = self.client("Арсен")
+        self.raw_hello("АРСЕН")
+        arsen.conn.list_tasks()
+        msg = arsen.wait_for("tasks")
+        self.assertEqual(msg["payload"]["online"], ["Арсен"])
+
+
 if __name__ == "__main__":
     unittest.main()

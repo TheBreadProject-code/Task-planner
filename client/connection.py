@@ -33,6 +33,7 @@ class ServerConnection:
         self.tasks: List[Task] = []
         self.online: List[str] = []
         self.revision = -1
+        self.authorized = False  # сервер ответил welcome
         self._sock: Optional[socket.socket] = None
         self._reader: Optional[threading.Thread] = None
         self._send_lock = threading.Lock()
@@ -130,7 +131,9 @@ class ServerConnection:
                     self.on_disconnect()
 
     def _handle(self, message: Dict[str, Any]) -> None:
-        if message["type"] == MsgType.TASKS:
+        if message["type"] == MsgType.WELCOME:
+            self.authorized = True
+        elif message["type"] == MsgType.TASKS:
             payload = message["payload"]
             self.tasks = [Task.from_dict(t) for t in payload.get("tasks", [])]
             self.online = payload.get("online", [])
