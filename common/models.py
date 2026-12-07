@@ -1,7 +1,8 @@
 """Модель предметной области, общая для клиента и сервера."""
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from enum import Enum
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 
 class Status(str, Enum):
@@ -63,6 +64,19 @@ class Task:
         data = asdict(self)
         data["votes"] = self.votes
         return data
+
+    def is_overdue(self, today: Optional[date] = None) -> bool:
+        """Срок прошёл, а задача ещё не выполнена.
+
+        Задача со сроком "сегодня" просроченной не считается.
+        """
+        if not self.due_date or self.status == Status.DONE.value:
+            return False
+        try:
+            due = date.fromisoformat(self.due_date)
+        except ValueError:
+            return False
+        return due < (today or date.today())
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Task":
