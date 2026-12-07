@@ -6,7 +6,8 @@ import threading
 from typing import Any, Callable, Dict, List, Optional
 
 from common.models import Task
-from common.protocol import MsgType, ProtocolError, decode, encode
+from common.protocol import (MAX_RESPONSE_SIZE, MsgType, ProtocolError,
+                             decode, encode)
 
 log = logging.getLogger("client")
 
@@ -106,9 +107,13 @@ class ServerConnection:
             return
         stream = sock.makefile("rb")
         try:
-            for line in stream:
+            while True:
+                # сообщения сервера со списком задач могут быть большими
+                line = stream.readline(MAX_RESPONSE_SIZE + 1)
+                if not line:
+                    break
                 try:
-                    message = decode(line)
+                    message = decode(line, max_size=MAX_RESPONSE_SIZE)
                 except ProtocolError as exc:
                     log.warning("Некорректное сообщение от сервера: %s", exc)
                     continue

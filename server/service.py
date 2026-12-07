@@ -8,6 +8,9 @@ from server.storage import UPDATABLE_FIELDS, TaskRepository
 MAX_TITLE = 200
 MAX_DESCRIPTION = 2000
 MAX_NAME = 50
+# Верхняя граница числа задач. Даже если все задачи заполнены по максимуму,
+# сообщение tasks остаётся меньше protocol.MAX_RESPONSE_SIZE (16 МиБ).
+MAX_TASKS = 1000
 
 
 class ServiceError(Exception):
@@ -96,6 +99,10 @@ class TaskService:
         if "title" not in data:
             raise ValidationError("Поле 'title' обязательно")
         fields = self._clean_fields(data)
+        if self._repo.count() >= MAX_TASKS:
+            raise ValidationError(
+                f"Достигнуто максимальное число задач ({MAX_TASKS}). "
+                f"Удалите выполненные задачи")
         task = self._repo.add(created_by=author, **fields)
         self.revision += 1
         return task
