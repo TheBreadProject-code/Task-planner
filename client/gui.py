@@ -2,7 +2,7 @@
 import queue
 import tkinter as tk
 from tkinter import messagebox, ttk
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from client import settings
 
 from client.connection import ServerConnection
@@ -10,7 +10,9 @@ from common.models import PRIORITY_TITLES, STATUS_TITLES, Task
 from common.protocol import ErrorCode, MsgType
 
 POLL_MS = 100
+LOGIN_TIMEOUT_MS = 5000
 ALL = "Все"
+DISCONNECTED = "_disconnected"  # служебное сообщение от сетевого потока
 
 
 def _key_by_title(mapping: Dict[str, str], title: str) -> str:
@@ -296,7 +298,11 @@ class MainFrame(ttk.Frame):
 
 class PlannerApp:
     """Корневой объект GUI. Передаёт сообщения из сетевого потока в
-    главный поток Tk через потокобезопасную очередь."""
+    главный поток Tk через потокобезопасную очередь.
+
+    Главное окно открывается только после ответа welcome. Если сервер отклонил
+    вход (например, имя занято), пользователь остаётся на экране подключения.
+    """
 
     def __init__(self, host: str, port: int, username: str = "") -> None:
         self.root = tk.Tk()
@@ -305,14 +311,20 @@ class PlannerApp:
         self.inbox: "queue.Queue[Dict[str, Any]]" = queue.Queue()
         self.conn: Optional[ServerConnection] = None
         self.main: Optional[MainFrame] = None
+        self._login_params: Optional[Tuple[str, int, str]] = None
+        self._closed = False
         self.login = LoginFrame(self.root, self.connect, host, port, username)
         self.login.pack(expand=True)
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.root.after(POLL_MS, self._poll)
 
+    # ---- вход ---------------------------------------------------------
     def connect(self, host: str, port: int, username: str) -> None:
+        if self.conn is not None:  # уже ждём ответа на предыдущую попытку
+            return
         conn = ServerConnection(
             host, port, username, on_message=self.inbox.put,
-            on_disconnect=lambda: self.inbox.put({"type": "_disconnected",
+            on_disconnect=lambda: self.inbox.put({"type": DISCONNECTED,
                                                   "payload": {}}))
         try:
             conn.connect()
@@ -321,32 +333,59 @@ class PlannerApp:
                                  f"Не удалось подключиться к {host}:{port}\n{exc}")
             return
         self.conn = conn
-        settings.save(host, port, username)
-        self.root.unbind("<Return>")
-        self.login.destroy()
-        self.main = MainFrame(self.root, conn)
-        self.main.pack(fill="both", expand=True)
-        self.root.after(POLL_MS, self._poll)
+        self._login_params = (host, port, username)
+        self.root.after(LOGIN_TIMEOUT_MS, self._check_login_timeout, conn)
 
+    def _check_login_timeout(self, conn: ServerConnection) -> None:
+        if not self._closed and self.main is None and self.conn is conn:
+            self._abort_login("Сервер не ответил на запрос подключения.")
+
+    def _abort_login(self, text: str) -> None:
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+        messagebox.showerror("Не удалось войти", text)
+
+    def _on_login_reply(self, message: Dict[str, Any]) -> None:
+        mtype = message["type"]
+        if mtype == MsgType.WELCOME:
+            settings.save(*self._login_params)
+            self.root.unbind("<Return>")
+            self.login.destroy()
+            self.main = MainFrame(self.root, self.conn)
+            self.main.pack(fill="both", expand=True)
+        elif mtype == MsgType.ERROR:
+            self._abort_login(message["payload"].get("message", "Ошибка сервера"))
+        elif mtype == DISCONNECTED:
+            self._abort_login("Сервер разорвал соединение.")
+
+    # ---- цикл обработки сообщений -------------------------------------
     def _poll(self) -> None:
-        try:
-            while True:
+        while not self._closed:
+            try:
                 message = self.inbox.get_nowait()
-                if message["type"] == "_disconnected":
-                    messagebox.showerror("Соединение потеряно",
-                                         "Сервер разорвал соединение")
-                    self.quit()
-                    return
-                if self.main:
-                    self.main.handle(message)
-        except queue.Empty:
-            pass
-        self.root.after(POLL_MS, self._poll)
+            except queue.Empty:
+                break
+            if self.conn is None:  # остатки от прерванной попытки входа
+                continue
+            if self.main is None:
+                self._on_login_reply(message)
+            elif message["type"] == DISCONNECTED:
+                messagebox.showerror("Соединение потеряно",
+                                     "Сервер разорвал соединение")
+                self.quit()
+            else:
+                self.main.handle(message)
+        if not self._closed:
+            self.root.after(POLL_MS, self._poll)
 
     def run(self) -> None:
         self.root.mainloop()
 
     def quit(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         if self.conn:
             self.conn.close()
         self.root.destroy()
