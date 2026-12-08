@@ -230,6 +230,25 @@ class MainFrame(ttk.Frame):
                 text=f"⚠ Задача изменена другим участником "
                      f"(версия {task.version}). Нажмите «Обновить».")
 
+    def _on_open_task_deleted(self, task_id: int) -> None:
+        """Задача, открытая в форме, исчезла из списка."""
+        self._reload_id = None
+        if task_id == self._deleting_id:  # удалили мы сами - просто очищаем
+            self._deleting_id = None
+            self.form.clear()
+            return
+        # Удалил другой участник: данные формы не трогаем, а отвязываем
+        # их от удалённой задачи - их можно добавить как новую задачу.
+        self.form.task_id = self.form.version = None
+        self.form.info.config(
+            text=f"⚠ Задача #{task_id} удалена другим участником. "
+                 f"Данные формы сохранены.")
+        messagebox.showwarning(
+            "Задача удалена",
+            f"Задачу #{task_id}, открытую у вас в форме, удалил другой участник.\n\n"
+            f"Введённые данные остались в форме. Нажмите «Добавить», "
+            f"чтобы создать задачу заново, или «Новая», чтобы очистить форму.")
+
     def _on_select(self, _event=None) -> None:
         sel = self.tree.selection()
         if not sel:
